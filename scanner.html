@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ichimoku Trading Scanner</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1a202c;
+            color: #e2e8f0;
+        }
+        .container {
+            max-width: 1200px;
+        }
+        .card {
+            background-color: #2d3748;
+        }
+        .signal-long {
+            color: #38a169;
+            font-weight: bold;
+        }
+        .signal-short {
+            color: #e53e3e;
+            font-weight: bold;
+        }
+        .signal-neutral {
+            color: #a0aec0;
+        }
+        .grade-a {
+            color: #38a169;
+            font-weight: bold;
+        }
+        .grade-b {
+            color: #ecc94b;
+            font-weight: bold;
+        }
+        .grade-c {
+            color: #e53e3e;
+        }
+    </style>
+</head>
+<body class="p-6">
+
+    <div class="container mx-auto">
+        <!-- Header -->
+        <div class="text-center mb-8">
+            <h1 class="text-4xl font-bold mb-2 text-white">Ichimoku Scanner</h1>
+            <p class="text-gray-400">Scanning Binance pairs for high-probability Ichimoku signals.</p>
+        </div>
+
+        <!-- Risk Warning -->
+        <div class="card p-6 rounded-lg mb-8 shadow-lg border border-red-500">
+            <h2 class="text-xl font-bold text-red-500 mb-2">WARNING: High-Leverage Trading</h2>
+            <p class="text-sm text-red-300">This tool is for educational and analytical purposes only. Trading on margin with 20x leverage is extremely risky and can lead to rapid and substantial losses. The signals provided are based on a simple Ichimoku strategy and do not guarantee profitable trades. Always perform your own research and risk management before entering any position.</p>
+        </div>
+        
+        <!-- Controls -->
+        <div class="flex flex-col sm:flex-row justify-between items-center mb-6">
+            <div class="flex items-center space-x-2">
+                <span class="text-gray-400">Last updated:</span>
+                <span id="last-updated" class="font-mono">...</span>
+            </div>
+            <div class="flex space-x-4 mt-4 sm:mt-0">
+                <button onclick="requestNotificationPermission()" class="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2 px-6 rounded-full transition duration-300 ease-in-out">
+                    Request Notifications
+                </button>
+                <button onclick="scanMarkets()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded-full transition duration-300 ease-in-out">
+                    Scan Markets
+                </button>
+            </div>
+        </div>
+
+        <!-- Gemini API Feature -->
+        <div class="flex flex-col sm:flex-row justify-between items-center mb-6">
+            <button id="analyze-button" onclick="getGeminiAnalysis()" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-6 rounded-full transition duration-300 ease-in-out mt-4 sm:mt-0" disabled>
+                Market Analysis ✨
+            </button>
+        </div>
+
+        <!-- AI Insights Section -->
+        <div id="ai-insights" class="card p-4 rounded-lg shadow-lg mb-8" style="display:none;">
+            <h3 class="text-lg font-semibold text-purple-400 mb-2">AI Insights</h3>
+            <p id="ai-insights-content" class="text-gray-300">...</p>
+        </div>
+
+        <!-- Scan Results Table -->
+        <div class="card p-4 rounded-lg shadow-lg overflow-x-auto">
+            <table class="w-full text-left table-auto">
+                <thead>
+                    <tr class="text-sm uppercase tracking-wider text-gray-400 border-b border-gray-600">
+                        <th class="py-2 px-4">Symbol</th>
+                        <th class="py-2 px-4">Current Price</th>
+                        <th class="py-2 px-4">Signal</th>
+                        <th class="py-2 px-4">Cloud Status (Daily)</th>
+                        <th class="py-2 px-4">TK Cross (Daily)</th>
+                        <th class="py-2 px-4">Chikou Span (Daily)</th>
+                        <th class="py-2 px-4">Daily RSI</th>
+                        <th class="py-2 px-4">Signal Grade</th>
+                    </tr>
+                </thead>
+                <tbody id="signal-table-body" class="divide-y divide-gray-700">
+                    <!-- Signals will be injected here by JavaScript -->
+                    <tr>
+                        <td class="py-3 px-4 text-center" colspan="8">
+                            <span id="status-message">Click "Scan Markets" to begin.</span>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        // Constants for Ichimoku calculations
+        const TENKAN_PERIOD = 9;
+        const KIJUN_PERIOD = 26;
+        const SENKOU_PERIOD = 52;
+        const CHIKOU_PERIOD = 26;
+        const RSI_PERIOD = 14;
+        
+        // Use a CORS proxy to bypass geo-restrictions
+        const API_URL = 'https://api.binance.com/api/v3/klines';
+        const SYMBOLS_URL = 'https://api.binance.com/api/v3/exchangeInfo';
+
+        // Gemini API configuration
+        const apiKey = ""; 
+        const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+        // Status message element
+        const statusMessageEl = document.getElementById('status-message');
+        const tableBody = document.getElementById('signal-table-body');
+        const lastUpdatedEl = document.getElementById('last-updated');
+        const analyzeButton = document.getElementById('analyze-button');
+        const aiInsightsSection = document.getElementById('ai-insights');
+        const aiInsightsContent = document.getElementById('ai-insights-content');
+        
+        let scanResults = [];
+        
+        async function getUsdtSymbols() {
+            try {
+                const response = await fetch(SYMBOLS_URL);
+                const data = await response.json();
+                
+                if (response.ok) {
+                    return data.symbols
+                        .filter(symbol => symbol.status === 'TRADING' && symbol.quoteAsset === 'USDT')
+                        .map(symbol => symbol.symbol);
+                } else {
+                    console.error('Error fetching symbol list:', data);
+                    return [];
+                }
+            } catch (error) {
+                console.error('Failed to fetch symbol list:', error);
+                return [];
+            }
+        }
+
+        async function fetchHistoricalData(symbol, interval = '1d') {
+            const limit = SENKOU_PERIOD + CHIKOU_PERIOD + RSI_PERIOD + 20; 
+            const url = `${API_URL}?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+            
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                
+                if (response.ok) {
+                    return data.map(row => ({
+                        timestamp: row[0],
+                        open: parseFloat(row[1]),
+                        high: parseFloat(row[2]),
+                        low: parseFloat(row[3]),
+                        close: parseFloat(row[4])
+                    }));
+                } else {
+                    console.error(`Error fetching data for ${symbol} (${interval}):`, data);
+                    return null;
+                }
+            } catch (error) {
+                console.error(`Failed to fetch data for ${symbol} (${interval}):`, error);
+                return null;
+            }
+        }
+
+        function calculateIchimokuAndRSI(data) {
+            const highs = data.map(d => d.high);
+            const lows = data.map(d => d.low);
+            const closes = data.map(d => d.close);
+            
+            const getHighestHigh = (arr, periods) => Math.max(...arr.slice(-periods));
+            const getLowestLow = (arr, periods) => Math.min(...arr.slice(-periods));
+
+            // Tenkan-sen
+            const tenkan = (getHighestHigh(highs, TENKAN_PERIOD) + getLowestLow(lows, TENKAN_PERIOD)) / 2;
+            
+            // Kijun-sen
+            const kijun = (getHighestHigh(highs, KIJUN_PERIOD) + getLowestLow(lows, KIJUN_PERIOD)) / 2;
+
+            // Senkou Span A
+            const senkouA = (tenkan + kijun) / 2;
+            
+            // Senkou Span B
+            const senkouB = (getHighestHigh(highs, SENKOU_PERIOD) + getLowestLow(lows, SENKOU_PERIOD)) / 2;
+
+            // Chikou Span
+            const chikou = closes[closes.length - 1];
+            const chikouCompare = closes[closes.length - 1 - CHIKOU_PERIOD];
+
+            // RSI calculation
+            const rsiData = data.slice(-RSI_PERIOD - 1);
+            let gains = 0;
+            let losses = 0;
+            
+            for (let i = 1; i < rsiData.length; i++) {
+                const change = rsiData[i].close - rsiData[i-1].close;
+                if (change > 0) {
+                    gains += change;
+                } else {
+                    losses -= change;
+                }
+            }
+
+            const avgGain = gains / RSI_PERIOD;
+            const avgLoss = losses / RSI_PERIOD;
+            const rs = avgGain / avgLoss;
+            const rsi = 100 - (100 / (1 + rs));
+
+            return {
+                tenkan,
+                kijun,
+                senkouA,
+                senkouB,
+                chikou,
+                chikouCompare,
+                currentPrice: closes[closes.length - 1],
+                rsi: isNaN(rsi) ? 50 : rsi
+            };
+        }
+
+        async function scanMarkets() {
+            tableBody.innerHTML = `
+                <tr>
+                    <td class="py-3 px-4 text-center" colspan="8">
+                        <div class="flex items-center justify-center space-x-2">
+                            <svg class="animate-spin h-5 w-5 text-blue-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span id="status-message">Fetching available symbols...</span>
+                        </div>
+                    </td>
+                </tr>
+            `;
+            analyzeButton.disabled = true;
+            aiInsightsSection.style.display = 'none';
+            scanResults = [];
+            
+            const allSymbols = await getUsdtSymbols();
+            const symbolsToScan = allSymbols.slice(0, 50); // Scan up to 50 symbols for speed
+
+            statusMessageEl.textContent = `Fetching historical data for ${symbolsToScan.length} symbols...`;
+            
+            // Fetch all data concurrently
+            const promises = symbolsToScan.map(async symbol => {
+                const dailyData = await fetchHistoricalData(symbol, '1d');
+                const fourHourData = await fetchHistoricalData(symbol, '4h');
+                return { symbol, dailyData, fourHourData };
+            });
+
+            const fetchedData = await Promise.all(promises);
+
+            statusMessageEl.textContent = 'Analyzing and grading signals...';
+
+            // Process fetched data
+            scanResults = fetchedData.map(({ symbol, dailyData, fourHourData }) => {
+                if (!dailyData || !fourHourData) {
+                    return null;
+                }
+
+                const dailyIchimoku = calculateIchimokuAndRSI(dailyData);
+                const fourHourIchimoku = calculateIchimokuAndRSI(fourHourData);
+                
+                let signal = 'Neutral';
+                let signalGrade = 'C';
+
+                let dailyCloudStatus = '';
+                let dailyTkCross = '';
+                let dailyChikouSpanStatus = '';
+                
+                if (dailyIchimoku.currentPrice > Math.max(dailyIchimoku.senkouA, dailyIchimoku.senkouB)) {
+                    dailyCloudStatus = 'Above Cloud';
+                } else if (dailyIchimoku.currentPrice < Math.min(dailyIchimoku.senkouA, dailyIchimoku.senkouB)) {
+                    dailyCloudStatus = 'Below Cloud';
+                } else {
+                    dailyCloudStatus = 'In Cloud';
+                }
+
+                if (dailyIchimoku.tenkan > dailyIchimoku.kijun) {
+                    dailyTkCross = 'Bullish Cross';
+                } else if (dailyIchimoku.tenkan < dailyIchimoku.kijun) {
+                    dailyTkCross = 'Bearish Cross';
+                } else {
+                    dailyTkCross = 'No Cross';
+                }
+
+                if (dailyIchimoku.chikou > dailyIchimoku.chikouCompare) {
+                    dailyChikouSpanStatus = 'Above';
+                } else if (dailyIchimoku.chikou < dailyIchimoku.chikouCompare) {
+                    dailyChikouSpanStatus = 'Below';
+                } else {
+                    dailyChikouSpanStatus = 'Equal';
+                }
+                
+                const higherTimeframeTrend = fourHourIchimoku.currentPrice > Math.max(fourHourIchimoku.senkouA, fourHourIchimoku.senkouB) ? 'Bullish' : 
+                                             fourHourIchimoku.currentPrice < Math.min(fourHourIchimoku.senkouA, fourHourIchimoku.senkouB) ? 'Bearish' : 'Neutral';
+
+                const isRsiBullish = dailyIchimoku.rsi > 50 && dailyIchimoku.rsi < 70;
+                const isRsiBearish = dailyIchimoku.rsi < 50 && dailyIchimoku.rsi > 30;
+
+                if (dailyCloudStatus === 'Above Cloud' && dailyTkCross === 'Bullish Cross' && dailyChikouSpanStatus === 'Above') {
+                    signal = 'Long Signal';
+                    if (higherTimeframeTrend === 'Bullish' && isRsiBullish) {
+                        signalGrade = 'A';
+                        sendNotification(symbol, signal);
+                    } else {
+                        signalGrade = 'B';
+                    }
+                } else if (dailyCloudStatus === 'Below Cloud' && dailyTkCross === 'Bearish Cross' && dailyChikouSpanStatus === 'Below') {
+                    signal = 'Short Signal';
+                    if (higherTimeframeTrend === 'Bearish' && isRsiBearish) {
+                        signalGrade = 'A';
+                        sendNotification(symbol, signal);
+                    } else {
+                        signalGrade = 'B';
+                    }
+                }
+
+                return {
+                    symbol,
+                    currentPrice: dailyIchimoku.currentPrice,
+                    signal,
+                    cloudStatus: dailyCloudStatus,
+                    tkCross: dailyTkCross,
+                    chikouSpanStatus: dailyChikouSpanStatus,
+                    dailyRsi: dailyIchimoku.rsi,
+                    signalGrade
+                };
+            }).filter(r => r !== null);
+            
+            renderResults(scanResults);
+            lastUpdatedEl.textContent = new Date().toLocaleTimeString();
+            statusMessageEl.textContent = 'Scan complete.';
+            analyzeButton.disabled = false;
+        }
+
+        function renderResults(results) {
+            tableBody.innerHTML = '';
+            if (results.length === 0) {
+                statusMessageEl.textContent = 'No data available. Check your internet connection or try again later.';
+                return;
+            }
+            
+            results.forEach(result => {
+                const row = document.createElement('tr');
+                
+                let signalClass = 'signal-neutral';
+                if (result.signal === 'Long Signal') {
+                    signalClass = 'signal-long';
+                } else if (result.signal === 'Short Signal') {
+                    signalClass = 'signal-short';
+                }
+
+                let gradeClass = 'grade-c';
+                if (result.signalGrade === 'A') {
+                    gradeClass = 'grade-a';
+                } else if (result.signalGrade === 'B') {
+                    gradeClass = 'grade-b';
+                }
+
+                row.innerHTML = `
+                    <td class="py-3 px-4">${result.symbol}</td>
+                    <td class="py-3 px-4">$${result.currentPrice.toFixed(2)}</td>
+                    <td class="py-3 px-4"><span class="${signalClass}">${result.signal}</span></td>
+                    <td class="py-3 px-4">${result.cloudStatus}</td>
+                    <td class="py-3 px-4">${result.tkCross}</td>
+                    <td class="py-3 px-4">${result.chikouSpanStatus}</td>
+                    <td class="py-3 px-4">${result.dailyRsi.toFixed(2)}</td>
+                    <td class="py-3 px-4"><span class="${gradeClass}">${result.signalGrade}</span></td>
+                `;
+                tableBody.appendChild(row);
+            });
+        }
+        
+        async function requestNotificationPermission() {
+            if (!("Notification" in window)) {
+                alert("This browser does not support desktop notifications.");
+                return;
+            }
+            const permission = await Notification.requestPermission();
+            if (permission === "granted") {
+                alert("Notifications granted! You will be alerted for Grade A signals.");
+            } else {
+                alert("Notifications denied. You will not receive alerts.");
+            }
+        }
+
+        function sendNotification(symbol, signal) {
+            if (Notification.permission === "granted") {
+                new Notification('Ichimoku Signal Found!', {
+                    body: `A Grade A ${signal} has been found for ${symbol}.`,
+                    icon: 'https://placehold.co/64x64/000000/FFFFFF?text=A'
+                });
+            }
+        }
+
+        async function getGeminiAnalysis() {
+            if (scanResults.length === 0) {
+                aiInsightsContent.textContent = 'Please run a scan first.';
+                return;
+            }
+
+            aiInsightsSection.style.display = 'block';
+            aiInsightsContent.innerHTML = '<div class="flex items-center justify-center space-x-2"><svg class="animate-spin h-5 w-5 text-purple-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span>Analyzing with Gemini...</span></div>';
+            
+            // Create a concise summary of all high-grade signals
+            const highGradeSignals = scanResults.filter(r => r.signalGrade === 'A' || r.signalGrade === 'B');
+            const summaryOfSignals = highGradeSignals.length > 0 ? 
+                highGradeSignals.map(s => `${s.symbol}: Grade ${s.signalGrade} ${s.signal} with daily RSI ${s.dailyRsi.toFixed(2)}`).join('; ') : 
+                'No high-grade signals found. The market is likely in a consolidation phase.';
+
+            const topSignal = scanResults.sort((a, b) => {
+                const gradeA = a.signalGrade === 'A' ? 3 : a.signalGrade === 'B' ? 2 : 1;
+                const gradeB = b.signalGrade === 'A' ? 3 : b.signalGrade === 'B' ? 2 : 1;
+                return gradeB - gradeA;
+            })[0];
+
+            let tradeIdeaPrompt = ``;
+            if (topSignal && topSignal.signalGrade !== 'C') {
+                tradeIdeaPrompt = `The top-graded signal is for ${topSignal.symbol} with a grade of ${topSignal.signalGrade}. This signal is a ${topSignal.signal} based on a daily ${topSignal.cloudStatus}, a ${topSignal.tkCross}, a Chikou Span ${topSignal.chikouSpanStatus}, and a daily RSI of ${topSignal.dailyRsi.toFixed(2)}. The current price is $${topSignal.currentPrice.toFixed(2)}. Provide a detailed trade idea for this signal, including a clear entry, a stop-loss based on Ichimoku principles (e.g., below the Kijun-sen or cloud), and a potential take-profit target.`;
+            } else {
+                tradeIdeaPrompt = `No high-graded signals were found. Provide general market analysis and guidance.`;
+            }
+
+            const systemPrompt = `You are a world-class financial analyst and experienced Ichimoku trader. Your tone is conversational and professional. Provide a concise, single-paragraph summary of the overall market sentiment based on the provided data. Then, based on the top-graded signal, provide a detailed trade idea or general market guidance if no strong signals were found.`;
+
+            const userQuery = `Analyze the market with the following signals:
+            Summary of signals: ${summaryOfSignals}
+            ${tradeIdeaPrompt}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            try {
+                const response = await fetch(GEMINI_API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API call failed with status: ${response.status}`);
+                }
+
+                const result = await response.json();
+                const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                aiInsightsContent.innerHTML = `<p>${text.replace(/\n/g, '<br>')}</p>`;
+
+            } catch (error) {
+                console.error('Error calling Gemini API:', error);
+                aiInsightsContent.innerHTML = `Error: Failed to get analysis. Please try again later.`;
+            }
+        }
+
+    </script>
+
+</body>
+</html>
